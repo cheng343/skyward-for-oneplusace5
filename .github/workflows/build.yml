@@ -14,6 +14,14 @@ on:
         description: The codename of the one device to build for; every device when empty
         required: false
         default: ""
+      stock_url:
+        description: Direct OTA zip URL for cloud-parsing stock recovery and boot
+        required: false
+        default: ""
+      stock_version:
+        description: Stock version label (e.g. PKG110_16.0.0.205_CN01)
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -129,9 +137,11 @@ jobs:
         run: chmod +x tools/skyward tools/skyward-pack
       - name: Read the stock build the recovery is made on
         id: stock
+        if: github.event.inputs.stock_url == ''
         run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" >> "$GITHUB_OUTPUT"
       - name: Restore the stock recovery
         id: cache
+        if: github.event.inputs.stock_url == ''
         uses: actions/cache@v6
         with:
           path: stock/recovery.img
@@ -139,24 +149,41 @@ jobs:
       # Only what the recovery partition takes is read of the package,
       # which is several gigabytes in all.
       - name: Take the recovery partition out of the stock package
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: github.event.inputs.stock_url == '' && steps.cache.outputs.cache-hit != 'true'
         run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" --out stock/recovery.img
       - name: Check the stock recovery
+        if: github.event.inputs.stock_url == ''
         env:
           RECOVERY: ${{ steps.stock.outputs.recovery }}
         run: echo "$RECOVERY  stock/recovery.img" | sha256sum --check
+      - name: Cloud-extract recovery and boot from stock URL
+        if: github.event.inputs.stock_url != ''
+        env:
+          STOCK_URL: ${{ github.event.inputs.stock_url }}
+        run: |
+          mkdir -p stock
+          curl -sSL https://github.com/ssut/payload-dumper-go/releases/download/1.2.2/payload-dumper-go_1.2.2_linux_amd64.tar.gz | tar -xz payload-dumper-go
+          ./payload-dumper-go -p recovery,boot -o stock "$STOCK_URL"
+          ls -lh stock/
       - name: Pack the recovery
         id: pack
         env:
           DEVICE: ${{ matrix.device }}
-          STOCK: ${{ steps.stock.outputs.version }}
+          STOCK: ${{ github.event.inputs.stock_version || steps.stock.outputs.version || 'custom' }}
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
           name="skyward-$version-$DEVICE-$STOCK"
-          mkdir out
+          mkdir -p out
           tools/skyward-pack recovery --stock stock/recovery.img --binary tools/skyward --system-init tools/system-init \
             --config "devices/$DEVICE.toml" --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \
             --mono-license resources/fonts/KirkMono-OFL.txt --out "out/$name.img"
+          if [ -f stock/boot.img ]; then
+            tools/skyward-pack boot --kernel stock/boot.img --ramdisk "out/$name.img" --out "out/$name-fastboot-boot.img"
+          fi
+          if [ -n "${{ github.event.inputs.stock_url }}" ]; then
+            cp stock/recovery.img "out/stock-recovery-$STOCK.img"
+          fi
+          ls -lh out/
           echo "name=$name" >> "$GITHUB_OUTPUT"
       # The image is the whole partition, flashed as it is, and most of it
       # is the room the recovery leaves empty; it is handed out zipped.
@@ -164,7 +191,7 @@ jobs:
         working-directory: out
         env:
           NAME: ${{ steps.pack.outputs.name }}
-        run: zip -9 "$NAME.zip" "$NAME.img"
+        run: zip -9 "$NAME.zip" *.img
       # The artifact takes the zip's name.
       - uses: actions/upload-artifact@v7
         with:
