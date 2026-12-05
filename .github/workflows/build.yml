@@ -161,9 +161,7 @@ jobs:
         env:
           STOCK_URL: ${{ github.event.inputs.stock_url }}
         run: |
-          mkdir -p stock
-          curl -sSL https://github.com/ssut/payload-dumper-go/releases/download/1.2.2/payload-dumper-go_1.2.2_linux_amd64.tar.gz | tar -xz payload-dumper-go
-          ./payload-dumper-go -p recovery,boot -o stock "$STOCK_URL"
+          tools/skyward-pack extract --url "$STOCK_URL" --partition recovery --partition boot --out stock
           ls -lh stock/
       - name: Pack the recovery
         id: pack

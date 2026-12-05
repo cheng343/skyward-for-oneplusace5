@@ -104,6 +104,18 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Extract specific partitions directly from a remote OTA package URL.
+    Extract {
+        /// Direct URL to the OTA zip package.
+        #[arg(long)]
+        url: String,
+        /// Partition names to extract.
+        #[arg(long = "partition")]
+        partitions: Vec<String>,
+        /// Output directory.
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 fn main() -> Result<()> {
@@ -201,6 +213,7 @@ fn main() -> Result<()> {
             let partitions = if partitions.is_empty() { skyward_programs::phone::PARTITIONS.map(str::to_string).to_vec() } else { partitions };
             described::take(&stock.package, &partitions, &out)
         }
+        Cmd::Extract { url, partitions, out } => extract_from_url(&url, &partitions, &out),
     }
 }
 
@@ -232,6 +245,27 @@ fn take_stock_recovery(stock: &skyward_config::Stock, out: &Path) -> Result<()> 
     ensure!(sum == stock.recovery, "the {RECOVERY} partition in {} has the SHA-256 {sum}, where the configuration names {}", stock.package, stock.recovery);
     std::fs::rename(&image.path, out).with_context(|| format!("move {} to {}", image.path.display(), out.display()))?;
     println!("wrote {} ({} bytes), its SHA-256 the one the configuration names", out.display(), image.size);
+    Ok(())
+}
+
+fn extract_from_url(url: &str, partitions: &[String], out: &Path) -> Result<()> {
+    std::fs::create_dir_all(out).with_context(|| format!("make {}", out.display()))?;
+    let payload = unpayload::Payload::open_url(url).with_context(|| format!("open {url}"))?;
+    let options = unpayload::ExtractOptions { output_dir: out.to_path_buf(), partitions: partitions.to_vec(), ..Default::default() };
+    let report = |event: unpayload::Event<'_>| match event {
+        unpayload::Event::Started { partitions } => {
+            for (name, bytes) in partitions {
+                println!("taking {name} out of the package: {bytes} bytes");
+            }
+        }
+        unpayload::Event::Extracted(image) => println!("took {} out: {} bytes", image.partition, image.size),
+        unpayload::Event::Progress { .. } => {}
+    };
+    let taken = payload.extract(&options, &report).with_context(|| format!("extract from {url}"))?;
+    for image in taken {
+        let sum = image.sha256.as_deref().map(hex::encode).unwrap_or_default();
+        println!("extracted {} ({} bytes, sha256={sum})", image.path.display(), image.size);
+    }
     Ok(())
 }
 
